@@ -117,6 +117,10 @@ CFLAGS+=	${CONF_CFLAGS}
 
 LDFLAGS+=	--build-id=sha1
 
+.if ${MACHINE_CPUARCH} == "aarch64"
+LDFLAGS+=	-z notext -z ifunc-noplt
+.endif
+
 .if ${MACHINE_CPUARCH} == "amd64"
 LDFLAGS+=	-z max-page-size=2097152
 .if ${LINKER_TYPE} != "lld"
