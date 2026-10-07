@@ -71,6 +71,9 @@
 #include <machine/vmparam.h>
 #include <machine/ifunc.h>
 
+#undef copyin
+#undef copyout
+
 /*
  * On powerpc64 (AIM only) the copy functions are IFUNCs, selecting the best
  * option based on the PMAP in use.

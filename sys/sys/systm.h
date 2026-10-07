@@ -350,6 +350,33 @@ int	SAN_INTERCEPTOR(copyout)(const void *, void *, size_t);
 #define	copyinstr(u, k, l, lc)	SAN_INTERCEPTOR(copyinstr)((u), (k), (l), (lc))
 #define	copyout(k, u, l)	SAN_INTERCEPTOR(copyout)((k), (u), (l))
 #endif /* !SAN_RUNTIME */
+#elif defined(INVARIANTS) /* !SAN_NEEDS_INTERCEPTORS && INVARIANTS */
+
+#define ckd_copyin(varfunc, uaddr, kaddr, len)	({			\
+	size_t __olen;							\
+	size_t __clen = (len);						\
+	if ((__olen = __builtin_object_size(kaddr, 0)) != (size_t)-1 && \
+	    __clen > __olen)						\
+		panic("copyin: oversized copy %zu exceeds object size %zu", \
+		    __clen, __olen);					\
+	varfunc ((uaddr), (kaddr), __clen);				\
+})
+
+#define	copyin(u, k, l)	ckd_copyin(copyin, u, k, l)
+#define	copyin_nofault(u, k, l)	ckd_copyin(copyin_nofault, u, k, l)
+
+#define ckd_copyout(varfunc, kaddr, uaddr, len)	({			\
+	size_t __olen;							\
+	size_t __clen = (len);						\
+	if ((__olen = __builtin_object_size(kaddr, 0)) != (size_t)-1 && \
+	    __clen > __olen)						\
+		panic("copyout: oversized copy %zu exceeds object size %zu", \
+		    __clen, __olen);					\
+	varfunc ((kaddr), (uaddr), __clen);				\
+})
+
+#define	copyout(k, u, l)	ckd_copyout(copyout, k, u, l)
+#define	copyout_nofault(k, u, l)	ckd_copyout(copyout_nofault, k, u, l)
 #endif /* SAN_NEEDS_INTERCEPTORS */
 
 int	fubyte(volatile const void *base);

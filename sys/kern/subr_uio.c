@@ -67,7 +67,7 @@ SYSCTL_INT(_kern, KERN_IOV_MAX, iov_max, CTLFLAG_RD, SYSCTL_NULL_INT_PTR, UIO_MA
 static int uiomove_faultflag(void *cp, int n, struct uio *uio, int nofault);
 
 int
-copyin_nofault(const void *udaddr, void *kaddr, size_t len)
+(copyin_nofault)(const void *udaddr, void *kaddr, size_t len)
 {
 	int error, save;
 
@@ -78,7 +78,7 @@ copyin_nofault(const void *udaddr, void *kaddr, size_t len)
 }
 
 int
-copyout_nofault(const void *kaddr, void *udaddr, size_t len)
+(copyout_nofault)(const void *kaddr, void *udaddr, size_t len)
 {
 	int error, save;
 

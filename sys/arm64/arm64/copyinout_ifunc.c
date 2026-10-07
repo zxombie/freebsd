@@ -34,6 +34,9 @@
 #include <machine/ifunc.h>
 #include <machine/md_var.h>
 
+#undef copyin
+#undef copyout
+
 int copyout_std(const void *kaddr, void *udaddr, size_t len);
 int copyout_mops(const void *kaddr, void *udaddr, size_t len);
 int copyin_std(const void *uaddr, void *kdaddr, size_t len);

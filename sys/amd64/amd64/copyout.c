@@ -40,6 +40,9 @@
 #include <machine/md_var.h>
 #include <machine/specialreg.h>
 
+#undef copyin
+#undef copyout
+
 int fubyte_nosmap(volatile const void *base);
 int fubyte_smap(volatile const void *base);
 DEFINE_IFUNC(, int, fubyte, (volatile const void *))
