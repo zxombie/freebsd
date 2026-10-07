@@ -352,13 +352,19 @@ int	SAN_INTERCEPTOR(copyout)(const void *, void *, size_t);
 #endif /* !SAN_RUNTIME */
 #elif defined(INVARIANTS) /* !SAN_NEEDS_INTERCEPTORS && INVARIANTS */
 
+extern void __compiletime_error("Bad copyin size") __bad_copyin(void);
+extern void __compiletime_error("Bad copyout size") __bad_copyout(void);
+
 #define ckd_copyin(varfunc, uaddr, kaddr, len)	({			\
 	size_t __olen;							\
 	size_t __clen = (len);						\
 	if ((__olen = __builtin_object_size(kaddr, 0)) != (size_t)-1 && \
-	    __clen > __olen)						\
+	    __clen > __olen) {						\
+		if (__builtin_constant_p(__clen))			\
+			__bad_copyin();					\
 		panic("copyin: oversized copy %zu exceeds object size %zu", \
 		    __clen, __olen);					\
+	}								\
 	varfunc ((uaddr), (kaddr), __clen);				\
 })
 
@@ -369,9 +375,12 @@ int	SAN_INTERCEPTOR(copyout)(const void *, void *, size_t);
 	size_t __olen;							\
 	size_t __clen = (len);						\
 	if ((__olen = __builtin_object_size(kaddr, 0)) != (size_t)-1 && \
-	    __clen > __olen)						\
+	    __clen > __olen) {						\
+		if (__builtin_constant_p(__clen))			\
+			__bad_copyout();				\
 		panic("copyout: oversized copy %zu exceeds object size %zu", \
 		    __clen, __olen);					\
+	}								\
 	varfunc ((kaddr), (uaddr), __clen);				\
 })
 
