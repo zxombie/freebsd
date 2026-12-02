@@ -1710,8 +1710,10 @@ vtnet_rx_alloc_buf(struct vtnet_softc *sc, int nbufs, struct mbuf **m_tailp)
 		}
 
 		nsegs = 0;
+		mtx_lock(&sc->vtnet_rx_mtx);
 		err = bus_dmamap_load_mbuf_sg(sc->vtnet_rx_dmat, dmap, m, segs,
 		    &nsegs, BUS_DMA_NOWAIT);
+		mtx_unlock(&sc->vtnet_rx_mtx);
 		if (err != 0) {
 			printf("Failed to map mbuf into DMA visible memory, err: %d\n",
 			    err);
@@ -2005,7 +2007,9 @@ vtnet_rxq_merged_eof(struct vtnet_rxq *rxq, struct mbuf *m_head, int nbufs)
 			goto fail;
 		}
 
+		mtx_lock(&sc->vtnet_rx_mtx);
 		bus_dmamap_unload(sc->vtnet_rx_dmat, vthdr->dmap);
+		mtx_unlock(&sc->vtnet_rx_mtx);
 		bus_dmamap_destroy(sc->vtnet_rx_dmat, vthdr->dmap);
 
 		if (m->m_len < len)
@@ -2233,7 +2237,9 @@ vtnet_rxq_eof(struct vtnet_rxq *rxq)
 		while (mp && synced < len) {
 			vthdr = vtnet_mbuf_to_rx_buffer_header(sc, mp);
 
+			mtx_lock(&sc->vtnet_rx_mtx);
 			bus_dmamap_unload(sc->vtnet_rx_dmat, vthdr->dmap);
+			mtx_unlock(&sc->vtnet_rx_mtx);
 			bus_dmamap_destroy(sc->vtnet_rx_dmat, vthdr->dmap);
 
 			synced += mp->m_len;
@@ -2466,12 +2472,14 @@ vtnet_txq_free_mbufs(struct vtnet_txq *txq)
 
 	while ((txhdr = virtqueue_drain(vq, &last)) != NULL) {
 		if (kring == NULL) {
+			mtx_lock(&txq->vtntx_sc->vtnet_tx_mtx);
 			bus_dmamap_unload(txq->vtntx_sc->vtnet_tx_dmat,
-			    txhdr->dmap);
-			bus_dmamap_destroy(txq->vtntx_sc->vtnet_tx_dmat,
 			    txhdr->dmap);
 			bus_dmamap_unload(txq->vtntx_sc->vtnet_tx_dmat,
 			    txhdr->hdr_dmap);
+			mtx_unlock(&txq->vtntx_sc->vtnet_tx_mtx);
+			bus_dmamap_destroy(txq->vtntx_sc->vtnet_tx_dmat,
+			    txhdr->dmap);
 			bus_dmamap_destroy(txq->vtntx_sc->vtnet_tx_dmat,
 			    txhdr->hdr_dmap);
 			m_freem(txhdr->vth_mbuf);
@@ -2525,9 +2533,11 @@ vtnet_txq_enqueue_buf(struct vtnet_txq *txq, struct mbuf **m_head,
 	if (error)
 	    goto fail;
 
+	mtx_lock(&sc->vtnet_tx_mtx);
 	error = bus_dmamap_load(sc->vtnet_tx_dmat, hdr_dmap, &txhdr->vth_uhdr,
 	    sc->vtnet_hdr_size, vtnet_txq_enqueue_callback, &hdr_paddr,
 	    BUS_DMA_NOWAIT);
+	mtx_unlock(&sc->vtnet_tx_mtx);
 	if (error)
 		goto fail_hdr_dmamap_destroy;
 
@@ -2538,29 +2548,37 @@ vtnet_txq_enqueue_buf(struct vtnet_txq *txq, struct mbuf **m_head,
 		goto fail_hdr_dmamap_unload;
 	}
 
+	mtx_lock(&sc->vtnet_tx_mtx);
 	bus_dmamap_sync(sc->vtnet_tx_dmat, hdr_dmap, BUS_DMASYNC_PREWRITE);
+	mtx_unlock(&sc->vtnet_tx_mtx);
 
 	error = bus_dmamap_create(sc->vtnet_tx_dmat, 0, &dmap);
 	if (error)
 		goto fail_hdr_dmamap_unload;
 
 	nsegs = 0;
+	mtx_lock(&sc->vtnet_tx_mtx);
 	error = bus_dmamap_load_mbuf_sg(sc->vtnet_tx_dmat, dmap, m, segs,
 	    &nsegs, BUS_DMA_NOWAIT);
-	if (error != 0)
+	if (error != 0) {
+		mtx_unlock(&sc->vtnet_tx_mtx);
 		goto fail_dmamap_destroy;
+	}
 	KASSERT(nsegs <= sc->vtnet_tx_nsegs,
 	    ("%s: unexpected number of DMA segments for tx buffer: %d (max %d)",
 	    __func__, nsegs, sc->vtnet_tx_nsegs));
 
 	bus_dmamap_sync(sc->vtnet_tx_dmat, dmap, BUS_DMASYNC_PREWRITE);
+	mtx_unlock(&sc->vtnet_tx_mtx);
 
 	for (i = 0; i < nsegs && !error; i++)
 		error = sglist_append_phys(sg, segs[i].ds_addr, segs[i].ds_len);
 
 	if (error) {
 		sglist_reset(sg);
+		mtx_lock(&sc->vtnet_tx_mtx);
 		bus_dmamap_unload(sc->vtnet_tx_dmat, dmap);
+		mtx_unlock(&sc->vtnet_tx_mtx);
 
 		error = sglist_append_phys(sg, hdr_paddr, sc->vtnet_hdr_size);
 		if (error != 0 || sg->sg_nseg != 1) {
@@ -2579,15 +2597,19 @@ vtnet_txq_enqueue_buf(struct vtnet_txq *txq, struct mbuf **m_head,
 		sc->vtnet_stats.tx_defragged++;
 
 		nsegs = 0;
+		mtx_lock(&sc->vtnet_tx_mtx);
 		error = bus_dmamap_load_mbuf_sg(sc->vtnet_tx_dmat, dmap, m,
 		    segs, &nsegs, BUS_DMA_NOWAIT);
-		if (error != 0)
+		if (error != 0) {
+			mtx_unlock(&sc->vtnet_tx_mtx);
 			goto fail_dmamap_destroy;
+		}
 		KASSERT(nsegs <= sc->vtnet_tx_nsegs,
 		    ("%s: unexpected number of DMA segments for tx buffer: %d (max %d)",
 		    __func__, nsegs, sc->vtnet_tx_nsegs));
 
 		bus_dmamap_sync(sc->vtnet_tx_dmat, dmap, BUS_DMASYNC_PREWRITE);
+		mtx_unlock(&sc->vtnet_tx_mtx);
 
 		for (i = 0; i < nsegs && !error; i++)
 			error = sglist_append_phys(sg, segs[i].ds_addr,
@@ -2606,11 +2628,15 @@ vtnet_txq_enqueue_buf(struct vtnet_txq *txq, struct mbuf **m_head,
 	return (error);
 
 fail_dmamap_unload:
+	mtx_lock(&sc->vtnet_tx_mtx);
 	bus_dmamap_unload(sc->vtnet_tx_dmat, dmap);
+	mtx_unlock(&sc->vtnet_tx_mtx);
 fail_dmamap_destroy:
 	bus_dmamap_destroy(sc->vtnet_tx_dmat, dmap);
 fail_hdr_dmamap_unload:
+	mtx_lock(&sc->vtnet_tx_mtx);
 	bus_dmamap_unload(sc->vtnet_tx_dmat, hdr_dmap);
+	mtx_unlock(&sc->vtnet_tx_mtx);
 fail_hdr_dmamap_destroy:
 	bus_dmamap_destroy(sc->vtnet_tx_dmat, hdr_dmap);
 fail:
@@ -2945,9 +2971,11 @@ vtnet_txq_eof(struct vtnet_txq *txq)
 		if (m->m_flags & M_MCAST)
 			txq->vtntx_stats.vtxs_omcasts++;
 
+		mtx_lock(&sc->vtnet_tx_mtx);
 		bus_dmamap_unload(sc->vtnet_tx_dmat, txhdr->dmap);
-		bus_dmamap_destroy(sc->vtnet_tx_dmat, txhdr->dmap);
 		bus_dmamap_unload(sc->vtnet_tx_dmat, txhdr->hdr_dmap);
+		mtx_unlock(&sc->vtnet_tx_mtx);
+		bus_dmamap_destroy(sc->vtnet_tx_dmat, txhdr->dmap);
 		bus_dmamap_destroy(sc->vtnet_tx_dmat, txhdr->hdr_dmap);
 
 		m_freem(m);
@@ -3625,12 +3653,16 @@ vtnet_exec_ctrl_cmd(struct vtnet_softc *sc, uint8_t *ack, struct sglist *sg,
 	if (error)
 		goto error_out;
 
+	mtx_lock(&sc->vtnet_ack_mtx);
 	error = bus_dmamap_load(sc->vtnet_ack_dmat, ack_dmap, ack,
 	    sizeof(uint8_t), vtnet_load_callback, &ack_paddr, BUS_DMA_NOWAIT);
-	if (error)
+	if (error) {
+		mtx_unlock(&sc->vtnet_ack_mtx);
 		goto error_destroy;
+	}
 
 	bus_dmamap_sync(sc->vtnet_ack_dmat, ack_dmap, BUS_DMASYNC_PREWRITE);
+	mtx_unlock(&sc->vtnet_ack_mtx);
 
 	error = sglist_append_phys(sg, ack_paddr, sizeof(uint8_t));
 	if (error)
@@ -3653,10 +3685,14 @@ vtnet_exec_ctrl_cmd(struct vtnet_softc *sc, uint8_t *ack, struct sglist *sg,
 		virtqueue_poll(vq, NULL);
 	}
 
+	mtx_lock(&sc->vtnet_ack_mtx);
 	bus_dmamap_sync(sc->vtnet_ack_dmat, ack_dmap, BUS_DMASYNC_POSTREAD);
+	mtx_unlock(&sc->vtnet_ack_mtx);
 
 error_unload:
+	mtx_lock(&sc->vtnet_ack_mtx);
 	bus_dmamap_unload(sc->vtnet_ack_dmat, ack_dmap);
+	mtx_unlock(&sc->vtnet_ack_mtx);
 error_destroy:
 	bus_dmamap_destroy(sc->vtnet_ack_dmat, ack_dmap);
 error_out:
@@ -3683,10 +3719,13 @@ vtnet_ctrl_mac_cmd(struct vtnet_softc *sc, uint8_t *hwaddr)
 	if (error)
 		goto error_out;
 
+	mtx_lock(&sc->vtnet_hdr_mtx);
 	error = bus_dmamap_load(sc->vtnet_hdr_dmat, hdr_dmap, &s,
 	    sizeof(s), vtnet_load_callback, &hdr_paddr, BUS_DMA_NOWAIT);
-	if (error)
+	if (error) {
+		mtx_unlock(&sc->vtnet_hdr_mtx);
 		goto error_destroy_hdr;
+	}
 
 	MPASS(sc->vtnet_flags & VTNET_FLAG_CTRL_MAC);
 
@@ -3695,6 +3734,7 @@ vtnet_ctrl_mac_cmd(struct vtnet_softc *sc, uint8_t *hwaddr)
 	bcopy(hwaddr, &s.addr[0], ETHER_ADDR_LEN);
 	ack = VIRTIO_NET_ERR;
 	bus_dmamap_sync(sc->vtnet_hdr_dmat, hdr_dmap, BUS_DMASYNC_PREWRITE);
+	mtx_unlock(&sc->vtnet_hdr_mtx);
 
 	sglist_init(&sg, nitems(segs), segs);
 	error |= sglist_append_phys(&sg, hdr_paddr,
@@ -3709,7 +3749,9 @@ vtnet_ctrl_mac_cmd(struct vtnet_softc *sc, uint8_t *hwaddr)
 	if (error == 0)
 		error = (ack == VIRTIO_NET_OK ? 0 : EIO);
 
+	mtx_lock(&sc->vtnet_hdr_mtx);
 	bus_dmamap_unload(sc->vtnet_hdr_dmat, hdr_dmap);
+	mtx_unlock(&sc->vtnet_hdr_mtx);
 error_destroy_hdr:
 	bus_dmamap_destroy(sc->vtnet_hdr_dmat, hdr_dmap);
 error_out:
@@ -3736,10 +3778,13 @@ vtnet_ctrl_guest_offloads(struct vtnet_softc *sc, uint64_t offloads)
 	if (error)
 		goto error_out;
 
+	mtx_unlock(&sc->vtnet_hdr_mtx);
 	error = bus_dmamap_load(sc->vtnet_hdr_dmat, hdr_dmap, &s,
 	    sizeof(s), vtnet_load_callback, &hdr_paddr, BUS_DMA_NOWAIT);
-	if (error)
+	if (error) {
+		mtx_unlock(&sc->vtnet_hdr_mtx);
 		goto error_destroy_hdr;
+	}
 
 	MPASS(sc->vtnet_features & VIRTIO_NET_F_CTRL_GUEST_OFFLOADS);
 
@@ -3748,6 +3793,7 @@ vtnet_ctrl_guest_offloads(struct vtnet_softc *sc, uint64_t offloads)
 	s.offloads = vtnet_gtoh64(sc, offloads);
 	ack = VIRTIO_NET_ERR;
 	bus_dmamap_sync(sc->vtnet_hdr_dmat, hdr_dmap, BUS_DMASYNC_PREWRITE);
+	mtx_unlock(&sc->vtnet_hdr_mtx);
 
 	sglist_init(&sg, nitems(segs), segs);
 	error |= sglist_append_phys(&sg, hdr_paddr,
@@ -3762,7 +3808,9 @@ vtnet_ctrl_guest_offloads(struct vtnet_softc *sc, uint64_t offloads)
 	if (error == 0)
 		error = (ack == VIRTIO_NET_OK ? 0 : EIO);
 
+	mtx_lock(&sc->vtnet_hdr_mtx);
 	bus_dmamap_unload(sc->vtnet_hdr_dmat, hdr_dmap);
+	mtx_unlock(&sc->vtnet_hdr_mtx);
 error_destroy_hdr:
 	bus_dmamap_destroy(sc->vtnet_hdr_dmat, hdr_dmap);
 error_out:
@@ -3789,10 +3837,13 @@ vtnet_ctrl_mq_cmd(struct vtnet_softc *sc, uint16_t npairs)
 	if (error)
 		goto error_out;
 
+	mtx_lock(&sc->vtnet_hdr_mtx);
 	error = bus_dmamap_load(sc->vtnet_hdr_dmat, hdr_dmap, &s,
 	    sizeof(s), vtnet_load_callback, &hdr_paddr, BUS_DMA_NOWAIT);
-	if (error)
+	if (error) {
+		mtx_unlock(&sc->vtnet_hdr_mtx);
 		goto error_destroy_hdr;
+	}
 
 	MPASS(sc->vtnet_flags & VTNET_FLAG_MQ);
 
@@ -3801,6 +3852,7 @@ vtnet_ctrl_mq_cmd(struct vtnet_softc *sc, uint16_t npairs)
 	s.mq.virtqueue_pairs = vtnet_gtoh16(sc, npairs);
 	ack = VIRTIO_NET_ERR;
 	bus_dmamap_sync(sc->vtnet_hdr_dmat, hdr_dmap, BUS_DMASYNC_PREWRITE);
+	mtx_unlock(&sc->vtnet_hdr_mtx);
 
 	sglist_init(&sg, nitems(segs), segs);
 	error |= sglist_append_phys(&sg, hdr_paddr,
@@ -3815,7 +3867,9 @@ vtnet_ctrl_mq_cmd(struct vtnet_softc *sc, uint16_t npairs)
 	if (error == 0)
 		error = (ack == VIRTIO_NET_OK ? 0 : EIO);
 
+	mtx_lock(&sc->vtnet_hdr_mtx);
 	bus_dmamap_unload(sc->vtnet_hdr_dmat, hdr_dmap);
+	mtx_unlock(&sc->vtnet_hdr_mtx);
 error_destroy_hdr:
 	bus_dmamap_destroy(sc->vtnet_hdr_dmat, hdr_dmap);
 error_out:
@@ -3837,15 +3891,19 @@ vtnet_ctrl_announce_ack_cmd(struct vtnet_softc *sc)
 	if (error != 0)
 		goto error_out;
 
+	mtx_lock(&sc->vtnet_hdr_mtx);
 	error = bus_dmamap_load(sc->vtnet_hdr_dmat, hdr_dmap, &hdr,
 	    sizeof(hdr), vtnet_load_callback, &hdr_paddr, BUS_DMA_NOWAIT);
-	if (error != 0)
+	if (error != 0) {
+		mtx_lock(&sc->vtnet_hdr_mtx);
 		goto error_destroy_hdr;
+	}
 
 	hdr.class = VIRTIO_NET_CTRL_ANNOUNCE;
 	hdr.cmd = VIRTIO_NET_CTRL_ANNOUNCE_ACK;
 	ack = VIRTIO_NET_ERR;
 	bus_dmamap_sync(sc->vtnet_hdr_dmat, hdr_dmap, BUS_DMASYNC_PREWRITE);
+	mtx_lock(&sc->vtnet_hdr_mtx);
 
 	sglist_init(&sg, nitems(segs), segs);
 	error = sglist_append_phys(&sg, hdr_paddr, sizeof(hdr));
@@ -3856,7 +3914,9 @@ vtnet_ctrl_announce_ack_cmd(struct vtnet_softc *sc)
 	if (error == 0)
 		error = (ack == VIRTIO_NET_OK ? 0 : EIO);
 
+	mtx_lock(&sc->vtnet_hdr_mtx);
 	bus_dmamap_unload(sc->vtnet_hdr_dmat, hdr_dmap);
+	mtx_unlock(&sc->vtnet_hdr_mtx);
 error_destroy_hdr:
 	bus_dmamap_destroy(sc->vtnet_hdr_dmat, hdr_dmap);
 error_out:
@@ -3922,10 +3982,13 @@ vtnet_ctrl_rx_cmd(struct vtnet_softc *sc, uint8_t cmd, bool on)
 	if (error)
 		goto error_out;
 
+	mtx_lock(&sc->vtnet_hdr_mtx);
 	error = bus_dmamap_load(sc->vtnet_hdr_dmat, hdr_dmap, &s,
 	    sizeof(s), vtnet_load_callback, &hdr_paddr, BUS_DMA_NOWAIT);
-	if (error)
+	if (error != 0) {
+		mtx_unlock(&sc->vtnet_hdr_mtx);
 		goto error_destroy_hdr;
+	}
 
 	MPASS(sc->vtnet_flags & VTNET_FLAG_CTRL_RX);
 
@@ -3934,6 +3997,7 @@ vtnet_ctrl_rx_cmd(struct vtnet_softc *sc, uint8_t cmd, bool on)
 	s.onoff = on;
 	ack = VIRTIO_NET_ERR;
 	bus_dmamap_sync(sc->vtnet_hdr_dmat, hdr_dmap, BUS_DMASYNC_PREWRITE);
+	mtx_unlock(&sc->vtnet_hdr_mtx);
 
 	sglist_init(&sg, nitems(segs), segs);
 	error |= sglist_append_phys(&sg, hdr_paddr,
@@ -3948,7 +4012,9 @@ vtnet_ctrl_rx_cmd(struct vtnet_softc *sc, uint8_t cmd, bool on)
 	if (error == 0)
 		error = (ack == VIRTIO_NET_OK ? 0 : EIO);
 
+	mtx_lock(&sc->vtnet_hdr_mtx);
 	bus_dmamap_unload(sc->vtnet_hdr_dmat, hdr_dmap);
+	mtx_unlock(&sc->vtnet_hdr_mtx);
 error_destroy_hdr:
 	bus_dmamap_destroy(sc->vtnet_hdr_dmat, hdr_dmap);
 error_out:
@@ -4070,8 +4136,10 @@ vtnet_rx_filter_mac(struct vtnet_softc *sc)
 	if (error)
 		goto out_error;
 
+	mtx_lock(&sc->vtnet_hdr_mtx);
 	error = bus_dmamap_load(sc->vtnet_hdr_dmat, hdr_dmap, &hdr,
 	    sizeof(hdr), vtnet_load_callback, &hdr_paddr, BUS_DMA_NOWAIT);
+	mtx_unlock(&sc->vtnet_hdr_mtx);
 	if (error)
 		goto out_destroy_hdr;
 
@@ -4079,9 +4147,11 @@ vtnet_rx_filter_mac(struct vtnet_softc *sc)
 	if (error)
 		goto out_unload_hdr;
 
+	mtx_lock(&sc->vtnet_hdr_mtx);
 	error = bus_dmamap_load(sc->vtnet_hdr_dmat, hdr_dmap, filter,
 	    sizeof(*filter), vtnet_load_callback, &filter_paddr,
 	    BUS_DMA_NOWAIT);
+	mtx_unlock(&sc->vtnet_hdr_mtx);
 	if (error)
 		goto out_destroy_filter;
 
@@ -4110,11 +4180,15 @@ vtnet_rx_filter_mac(struct vtnet_softc *sc)
 	if (error == 0)
 		error = (ack == VIRTIO_NET_OK ? 0 : EIO);
 
+	mtx_lock(&sc->vtnet_hdr_mtx);
 	bus_dmamap_unload(sc->vtnet_hdr_dmat, filter_dmap);
+	mtx_unlock(&sc->vtnet_hdr_mtx);
 out_destroy_filter:
 	bus_dmamap_destroy(sc->vtnet_hdr_dmat, filter_dmap);
 out_unload_hdr:
+	mtx_lock(&sc->vtnet_hdr_mtx);
 	bus_dmamap_unload(sc->vtnet_hdr_dmat, hdr_dmap);
+	mtx_lock(&sc->vtnet_hdr_mtx);
 out_destroy_hdr:
 	bus_dmamap_destroy(sc->vtnet_hdr_dmat, hdr_dmap);
 out_error:
@@ -4147,10 +4221,13 @@ vtnet_exec_vlan_filter(struct vtnet_softc *sc, int add, uint16_t tag)
 	if (error)
 		goto error_out;
 
+	mtx_lock(&sc->vtnet_hdr_mtx);
 	error = bus_dmamap_load(sc->vtnet_hdr_dmat, hdr_dmap, &s,
 	    sizeof(s), vtnet_load_callback, &hdr_paddr, BUS_DMA_NOWAIT);
-	if (error)
+	if (error) {
+		mtx_unlock(&sc->vtnet_hdr_mtx);
 		goto error_destroy_hdr;
+	}
 
 	MPASS(sc->vtnet_flags & VTNET_FLAG_VLAN_FILTER);
 
@@ -4159,6 +4236,7 @@ vtnet_exec_vlan_filter(struct vtnet_softc *sc, int add, uint16_t tag)
 	s.tag = vtnet_gtoh16(sc, tag);
 	ack = VIRTIO_NET_ERR;
 	bus_dmamap_sync(sc->vtnet_hdr_dmat, hdr_dmap, BUS_DMASYNC_PREWRITE);
+	mtx_unlock(&sc->vtnet_hdr_mtx);
 
 	sglist_init(&sg, nitems(segs), segs);
 	error |= sglist_append_phys(&sg, hdr_paddr,
@@ -4173,7 +4251,9 @@ vtnet_exec_vlan_filter(struct vtnet_softc *sc, int add, uint16_t tag)
 	if (error == 0)
 		error = (ack == VIRTIO_NET_OK ? 0 : EIO);
 
+	mtx_lock(&sc->vtnet_hdr_mtx);
 	bus_dmamap_unload(sc->vtnet_hdr_dmat, hdr_dmap);
+	mtx_unlock(&sc->vtnet_hdr_mtx);
 error_destroy_hdr:
 	bus_dmamap_destroy(sc->vtnet_hdr_dmat, hdr_dmap);
 error_out:
